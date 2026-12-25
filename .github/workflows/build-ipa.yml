@@ -19,20 +19,30 @@ jobs:
 
       - name: Decode sources
         run: |
-          set -euo pipefail
-          shopt -s nullglob
-          mkdir -p encoded/assembled
-          for f in encoded/parts/*.part*; do
-            base="$(basename "$f" | sed 's/\.part[0-9]*$//')"
-            cat "$f" >> "encoded/assembled/$base"
-          done
-          for f in encoded/*.b64 encoded/assembled/*.b64; do
-            base="$(basename "$f" .b64)"
-            out="${base//__/\/}"
-            mkdir -p "$(dirname "$out")"
-            base64 -D -i "$f" | gunzip -c > "$out"
-            echo "decoded $out ($(wc -c < "$out") bytes)"
-          done
+          set -o pipefail
+          python3 - <<'PY' 2>&1 | tee decode.log
+          import base64, gzip, glob, os, re, sys
+
+          assembled = {}
+          for path in sorted(glob.glob('encoded/parts/*.part*')):
+              base = re.sub(r'\.part[0-9]+$', '', os.path.basename(path))
+              assembled.setdefault(base, bytearray()).extend(open(path, 'rb').read())
+
+          os.makedirs('encoded/assembled', exist_ok=True)
+          for base, data in assembled.items():
+              out = os.path.join('encoded/assembled', base)
+              open(out, 'wb').write(bytes(data))
+              print(f'assembled {out} ({len(data)} bytes)', flush=True)
+
+          for path in sorted(glob.glob('encoded/*.b64') + glob.glob('encoded/assembled/*.b64')):
+              base = os.path.basename(path)[:-4]
+              out = base.replace('__', '/')
+              os.makedirs(os.path.dirname(out), exist_ok=True)
+              raw = base64.b64decode(open(path, 'rb').read(), validate=True)
+              data = gzip.decompress(raw)
+              open(out, 'wb').write(data)
+              print(f'decoded {out} ({len(data)} bytes)', flush=True)
+          PY
           ls -la Suixietai
 
       - name: Show Xcode version
@@ -71,16 +81,17 @@ jobs:
           zip -qry Suixietai-unsigned.ipa Payload
           ls -lh Suixietai-unsigned.ipa
 
-      - name: Publish build log and IPA to Release
+      - name: Publish logs and IPA to Release
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: build-${{ github.run_number }}
         run: |
           set +e
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "随写台 iOS build ${{ github.run_number }}" --notes "自动构建 #${{ github.run_number }}（状态 ${{ steps.build.outputs.status }}）"
-          gh release upload "$TAG" build.log --clobber
-          if [ -f Suixietai-unsigned.ipa ]; then gh release upload "$TAG" Suixietai-unsigned.ipa --clobber; fi
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "随写台 iOS build ${{ github.run_number }}" --notes "自动构建 #${{ github.run_number }}（构建状态 ${{ steps.build.outputs.status }}）"
+          for f in decode.log build.log Suixietai-unsigned.ipa; do
+            if [ -f "$f" ]; then gh release upload "$TAG" "$f" --clobber; fi
+          done
 
       - name: Fail if build failed
         if: steps.build.outputs.status != '0'
