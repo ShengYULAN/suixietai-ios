@@ -21,12 +21,17 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for f in encoded/*.b64; do
+          mkdir -p encoded/assembled
+          for f in encoded/parts/*.part*; do
+            base="$(basename "$f" | sed 's/\.part[0-9]*$//')"
+            cat "$f" >> "encoded/assembled/$base"
+          done
+          for f in encoded/*.b64 encoded/assembled/*.b64; do
             base="$(basename "$f" .b64)"
             out="${base//__/\/}"
             mkdir -p "$(dirname "$out")"
             base64 -D -i "$f" | gunzip -c > "$out"
-            echo "decoded $out"
+            echo "decoded $out ($(wc -c < "$out") bytes)"
           done
           ls -la Suixietai
 
