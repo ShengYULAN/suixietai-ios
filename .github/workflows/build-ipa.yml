@@ -1,39 +1,31 @@
 name: Build Suixietai IPA
-
 on:
   push:
     branches: [main]
   workflow_dispatch:
-
 permissions:
   contents: write
-
 jobs:
   build:
     runs-on: macos-15-intel
     timeout-minutes: 30
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
       - name: Decode sources
         run: |
           set -o pipefail
           python3 - <<'PY' 2>&1 | tee decode.log
           import base64, gzip, glob, os, re, sys
-
           assembled = {}
           for path in sorted(glob.glob('encoded/parts/*.part*')):
               base = re.sub(r'\.part[0-9]+$', '', os.path.basename(path))
               assembled.setdefault(base, bytearray()).extend(open(path, 'rb').read())
-
           os.makedirs('encoded/assembled', exist_ok=True)
           for base, data in assembled.items():
               out = os.path.join('encoded/assembled', base)
               open(out, 'wb').write(bytes(data))
               print(f'assembled {out} ({len(data)} bytes)', flush=True)
-
           for path in sorted(glob.glob('encoded/*.b64') + glob.glob('encoded/assembled/*.b64')):
               base = os.path.basename(path)[:-4]
               out = base.replace('__', '/')
@@ -44,10 +36,16 @@ jobs:
               print(f'decoded {out} ({len(data)} bytes)', flush=True)
           PY
           ls -la Suixietai
-
+      - name: Prepare app icon
+        run: |
+          set -euo pipefail
+          ICON_SRC="Suixietai/AppIcon-180.png"
+          ICON_DIR="Suixietai/Assets.xcassets/AppIcon.appiconset"
+          test -f "$ICON_SRC"
+          sips -z 1024 1024 "$ICON_SRC" --out "$ICON_DIR/AppIcon-1024.png" >/dev/null
+          sips -g pixelWidth -g pixelHeight "$ICON_DIR/AppIcon-1024.png"
       - name: Show Xcode version
         run: xcodebuild -version
-
       - name: Build app without code signing
         id: build
         run: |
@@ -67,7 +65,6 @@ jobs:
           echo "status=$status" >> "$GITHUB_OUTPUT"
           tail -n 160 build.log || true
           exit 0
-
       - name: Package unsigned IPA
         id: package
         if: steps.build.outputs.status == '0'
@@ -80,7 +77,6 @@ jobs:
           cp -R "$APP_PATH" Payload/
           zip -qry Suixietai-unsigned.ipa Payload
           ls -lh Suixietai-unsigned.ipa
-
       - name: Publish logs and IPA to Release
         if: always()
         env:
@@ -92,7 +88,6 @@ jobs:
           for f in decode.log build.log Suixietai-unsigned.ipa; do
             if [ -f "$f" ]; then gh release upload "$TAG" "$f" --clobber; fi
           done
-
       - name: Fail if build failed
         if: steps.build.outputs.status != '0'
         run: exit 1
