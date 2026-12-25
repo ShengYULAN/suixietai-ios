@@ -1,0 +1,82 @@
+name: Build Suixietai IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Decode sources
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in encoded/*.b64; do
+            base="$(basename "$f" .b64)"
+            out="${base//__/\/}"
+            mkdir -p "$(dirname "$out")"
+            base64 -D -i "$f" | gunzip -c > "$out"
+            echo "decoded $out"
+          done
+          ls -la Suixietai
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build app without code signing
+        id: build
+        run: |
+          set +e
+          xcodebuild \
+            -project Suixietai.xcodeproj \
+            -target Suixietai \
+            -configuration Release \
+            -sdk iphoneos \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphoneos" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build > build.log 2>&1
+          status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          tail -n 160 build.log || true
+          exit 0
+
+      - name: Package unsigned IPA
+        id: package
+        if: steps.build.outputs.status == '0'
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Release-iphoneos/Suixietai.app"
+          test -d "$APP_PATH"
+          rm -rf Payload
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry Suixietai-unsigned.ipa Payload
+          ls -lh Suixietai-unsigned.ipa
+
+      - name: Publish build log and IPA to Release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: build-${{ github.run_number }}
+        run: |
+          set +e
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "随写台 iOS build ${{ github.run_number }}" --notes "自动构建 #${{ github.run_number }}（状态 ${{ steps.build.outputs.status }}）"
+          gh release upload "$TAG" build.log --clobber
+          if [ -f Suixietai-unsigned.ipa ]; then gh release upload "$TAG" Suixietai-unsigned.ipa --clobber; fi
+
+      - name: Fail if build failed
+        if: steps.build.outputs.status != '0'
+        run: exit 1
